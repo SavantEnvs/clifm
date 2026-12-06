@@ -882,7 +882,7 @@ check_riff_magic(const uint8_t *buf, const size_t buf_len)
 		return "audio/dls";
 
 	/* https://www.cpcwiki.eu/index.php/Format:CPR_CPC_Plus_cartridge_file_format */
-	if (buf_len > 11 && buf[8] == 'A' && (buf[9] == 'm' || buf[9] == 'M')
+	if (buf[8] == 'A' && (buf[9] == 'm' || buf[9] == 'M')
 	&& (buf[10] == 's' || buf[10] == 'S') && buf[11] == '!')
 		return "application/x-spectrum-cpr";
 
@@ -1522,6 +1522,10 @@ is_djvu(const uint8_t *s, const size_t slen)
 	if (slen < n + 4)
 		return 0;
 
+	/* Bytes 8-11 hold the size of the FORM chunk in bytes (BE32). This can
+	 * be used to add a further validation check: this size + 12 == file size.
+	 * See https://www.sndjvu.org/spec.html#8.2.1 */
+
 	/* DJVU, DJVM, DJVI, and THUM */
 	if (s[n] == 'D' && s[n + 1] == 'J' && s[n + 2] == 'V'
 	&& (s[n + 3] == 'U' || s[n + 3] == 'M' || s[n + 3] == 'I'))
@@ -2007,11 +2011,6 @@ id3v2_tag_size(const uint8_t *buf, const size_t buflen, const off_t file_size)
 	/* Footer for v2.4 adds 10 bytes */
 	if (ver == 4 && (id3_flags & 0x10))
 		total += 10;
-
-	/* Sanity cap */
-	const size_t MAX_TAG_BYTES = 1024 * 1024; /* 1 MiB */
-	if (total > MAX_TAG_BYTES)
-		return 0;
 
 	if (file_size > 0 && total > (size_t)file_size)
 		return 0;
@@ -2794,7 +2793,7 @@ check_modern_formats(const uint8_t *sig, const size_t nread,
 		return "audio/x-mp4a-latm";
 
 	if (nread > 3 && sig[0] == 'i' && sig[1] == 'c' && sig[2] == 'n'
-	&& sig[3] == 's') /* Mac OS X icon */
+	&& sig[3] == 's') /* macOS X icon */
 		return "image/x-icns";
 
 	if (nread > 3 && sig[0] == 'C' && sig[1] == 'r'
@@ -3011,6 +3010,7 @@ check_modern_formats(const uint8_t *sig, const size_t nread,
 	if (nread > 36 && BE_U32(sig) == 0x000000028 && BE_U32(sig + 4) == 6)
 		return "image/x-xwindowdump";
 
+
 	if (nread >= 8 && sig[0] == 'R' && sig[1] == 'a' && sig[2] == 'r'
 	&& sig[3] == '!' && sig[4] == 0x1A && sig[5] == 0x07
 	&& (sig[6] == 0x00 || (sig[6] == 0x01 && sig[7] == 0x00)))
@@ -3018,6 +3018,11 @@ check_modern_formats(const uint8_t *sig, const size_t nread,
 	if (nread > 3 && sig[0] == 'R' && sig[1] == 'E' && sig[2] == 0x7E
 	&& sig[3] == 0x5E) /* Old RAR, pre 1.50 */
 		return "application/vnd.rar";
+
+	/* https://filestype.com/extension/document/one/ */
+	if (nread > 16 && sig[0] == 0xE4 && sig[1] == 0x52 && sig[2] == 0x5C
+	&& memcmp(sig, "\xE4\x52\x5C\x7B\x8C\xD8\xA7\x4D\xAE\xB1\x53\x78\xD0\x29\x96\xD3", 16) == 0)
+		return "application/onenote";
 
 	if (nread > 7 && sig[4] == 'M' && sig[5] == 0x00 && sig[6] == 0x00
 	&& sig[7] == 0x00
@@ -3188,6 +3193,11 @@ check_modern_formats(const uint8_t *sig, const size_t nread,
 	if (nread > 8 && sig[0] == 'q' && sig[1] == 'v' && sig[2] == '4'
 	&& memcmp(sig, "qv4cdata", 8) == 0)
 		return "application/x-qml-bytecode";
+
+	/* file(1): magic/Magdir/webassembly */
+	if (nread > 8 && sig[0] == 0x00 && sig[1] == 'a' && sig[2] == 's'
+	&& sig[3] == 'm' && LE_U32(sig + 4) == 1)
+		return "application/wasm";
 
 	/* Windows 32/64-bit crash dump (file(1)) */
 	if (nread > 7 && sig[0] == 'P' && sig[1] == 'A' && sig[2] == 'G'
@@ -5356,8 +5366,8 @@ check_legacy_formats(const char *file, const uint8_t *sig, const size_t nread,
 			return "image/x-sony-tim";
 	}
 
-	if (nread > 2 && (sig[0] == 'C' || sig[0] == 'F') && sig[1] == 'W'
-	&& sig[2] == 'S')
+	if (nread > 2 && (sig[0] == 'C' || sig[0] == 'F' || sig[0] == 'Z')
+	&& sig[1] == 'W' && sig[2] == 'S')
 		return "application/vnd.adobe.flash.movie";
 
 	if (nread > 3 && sig[0] == '.' && sig[1] == 'r' && sig[2] == 'a'
@@ -5546,9 +5556,15 @@ check_legacy_formats(const char *file, const uint8_t *sig, const size_t nread,
 	&& memcmp(sig + 9, "Archive.", 8) == 0)
 		return "application/x-zoo";
 
-	if (nread > 3 && sig[0] == 'S' && sig[1] == 'Z' && sig[2] == 'D'
-	&& sig[3] == 'D')
+	/* https://filestype.com/extension/archive/mscompress/ */
+	if (nread > 7 && sig[0] == 'S' && sig[1] == 'Z' && sig[2] == 'D'
+	&& sig[3] == 'D' && sig[4] == 0x88 && sig[5] == 0xF0 && sig[6] == 0x27
+	&& sig[7] == 0x33)
 		return "application/x-ms-compress-szdd";
+	if (nread > 7 && sig[0] == 'K' && sig[1] == 'W' && sig[2] == 'A'
+	&& sig[3] == 'J' && sig[4] == 0x88 && sig[5] == 0xF0 && sig[6] == 0x27
+	&& sig[7] == 0xD1)
+		return "application/x-ms-compress-kwaj";
 
 	if (nread > 3 && sig[0] == 0x01 && sig[1] == 'f' && sig[2] == 'c'
 	&& sig[3] == 'p')
